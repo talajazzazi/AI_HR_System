@@ -1,0 +1,42 @@
+resume_screening_task:
+  description: |
+    ### Inputs:
+    - **candidate_resume:** {candidate_resume}
+    - **job_title:** {job_title}
+    - **job_description:** {job_description}
+    - **required_skills:** {required_skills}
+
+    ### Task:
+    Screen the candidate for the given job position.
+    1. Read the candidate_resume carefully.
+    2. Compare it against the job_description and required_skills.
+    3. Extract the candidate's technical skills and soft skills.
+    4. Identify strengths that make the candidate a good fit.
+    5. Identify required skills that are missing from the resume.
+    6. Produce an integer match score from 0 to 100 that reflects how well
+       the candidate matches the role.
+    7. Recommend one of exactly: "proceed", "hold", or "reject".
+       - "proceed" = strong match, invite to interview.
+       - "hold" = partial match, needs human review.
+       - "reject" = weak match.
+    8. Write a short 2-3 sentence summary justifying the score.
+
+    Base every judgement only on evidence found in the resume. Do not invent
+    experience. After analysing, format your answer as JSON exactly matching
+    the structure in expected_output.
+
+  expected_output: >
+    Return ONLY a JSON object (do NOT wrap it in ```json fences, start directly
+    with {) using this exact structure:
+
+    {
+      "score": <integer 0-100>,
+      "extracted_technical_skills": ["skill", "..."],
+      "extracted_soft_skills": ["skill", "..."],
+      "strengths": ["strength", "..."],
+      "missing_skills": ["skill", "..."],
+      "recommendation": "proceed | hold | reject",
+      "summary": "A short justification of the score."
+    }
+
+  agent: resume_screening_agent
