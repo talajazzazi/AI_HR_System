@@ -7,7 +7,7 @@ from .action_views import (
     RunResumeScreeningView,
 )
 
-# from .whatsapp_views import TwilioWhatsAppWebhookView
+from .whatsapp import TwilioWhatsAppWebhookView
 
 __all__ = [
     "DepartmentCreateAPIView",
@@ -18,5 +18,5 @@ __all__ = [
     "InterviewQuestionSetDetailAPIView",
     "GenerateInterviewQuestionsView",
     "RunResumeScreeningView",
-    # "TwilioWhatsAppWebhookView",
+    "TwilioWhatsAppWebhookView",
 ]

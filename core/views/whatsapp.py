@@ -1,104 +1,118 @@
 """
-Twilio WhatsApp webhook.
+Twilio WhatsApp webhook  (core/views/whatsapp.py)
 
-Twilio sends an HTTP POST to this endpoint whenever a user messages the WhatsApp
-number. For fast commands (help, errors, retrieving stored results) we reply
-immediately with TwiML. For a slow command (running the AI pipeline) we
-acknowledge immediately and push the results with the Twilio REST API from a
-background thread, so we don't hit Twilio's ~15 second webhook timeout.
+This is the HTTP layer. Twilio sends an HTTP POST to this view every time
+someone messages our WhatsApp number. Our job is simple:
 
-Wire this URL into the Twilio console as the "When a message comes in" webhook
-for your WhatsApp sender (or the WhatsApp Sandbox):
+    1. Read the message text out of the request.
+    2. Ask WhatsAppService to understand it.
+    3. Reply.
+
+There are two ways we reply:
+
+    * FAST commands (help, get, and error messages) finish almost instantly, so
+      we answer right away inside the HTTP response using "TwiML" — Twilio's
+      little XML format for replies.
+
+    * The SLOW command ("run") calls the AI agents and can take longer than
+      Twilio's ~15 second limit for a webhook response. If we wait that long,
+      Twilio gives up. So instead we answer "started…" immediately, then finish
+      the real work in a background thread and send the final answer with
+      Twilio's REST API.
+
+Set up in the Twilio console: point the WhatsApp sender's
+"When a message comes in" webhook at:
 
     POST  https://<your-host>/api/whatsapp/webhook/
+
+NOTE (security): a production app should verify Twilio's request signature so
+that only Twilio can call this endpoint. We skip that here to keep the example
+simple. See Twilio's "Validating requests" docs when you go live.
 """
 import logging
 import threading
 
-from django.conf import settings
 from django.db import close_old_connections
-from django.http import HttpResponse, HttpResponseForbidden
+from django.http import HttpResponse
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from core.services.whatsapp_service import WhatsAppService
+from core.services.whatsapp import WhatsAppService, split_message
 
 logger = logging.getLogger(__name__)
 
 
-def _twiml(*messages) -> HttpResponse:
-    """Build a TwiML MessagingResponse containing one <Message> per string."""
+def build_twiml_reply(text: str) -> HttpResponse:
+    """
+    Wrap our reply text in the XML (TwiML) format Twilio expects.
+
+    Long replies are split into several <Message> blocks so we never send one
+    message that is too long for WhatsApp.
+    """
     from twilio.twiml.messaging_response import MessagingResponse
 
-    resp = MessagingResponse()
-    for body in messages:
-        resp.message(body)
-    return HttpResponse(str(resp), content_type="application/xml")
+    response = MessagingResponse()
+    for piece in split_message(text):
+        response.message(piece)
+    return HttpResponse(str(response), content_type="application/xml")
 
 
-def _run_in_background(to: str, parsed) -> None:
-    """Run the (slow) pipeline in a worker thread and send the reply via REST."""
+def run_pipeline_in_background(to_number: str, parsed) -> None:
+    """
+    Do the slow AI work in a separate thread, then send the answer via REST.
+
+    Because this runs OUTSIDE Django's normal request cycle, we open and close
+    the database connections ourselves with close_old_connections().
+    """
     close_old_connections()
     try:
-        messages = WhatsAppService.handle(parsed)
+        reply_text = WhatsAppService.handle(parsed)      # runs the AI agents
+        WhatsAppService.send(to_number, reply_text)      # sends the result back
     except Exception:  # noqa: BLE001
         logger.exception("Background WhatsApp job failed")
-        messages = ["⚠️ Sorry, the screening job failed. Please try again."]
+        WhatsAppService.send(
+            to_number,
+            "⚠️ Sorry, the screening job failed. Please try again.",
+        )
     finally:
         close_old_connections()
 
-    try:
-        WhatsAppService.send(to, messages)
-    except Exception:  # noqa: BLE001
-        logger.exception("Failed to send WhatsApp results")
 
-
+# csrf_exempt: Twilio can't send Django's CSRF token, so we turn that check off
+# for this webhook endpoint only.
 @method_decorator(csrf_exempt, name="dispatch")
 class TwilioWhatsAppWebhookView(View):
-    """POST /api/whatsapp/webhook/ — Twilio inbound message webhook."""
+    """Handles WhatsApp messages from Twilio at /api/whatsapp/webhook/."""
+
+    def get(self, request, *args, **kwargs):
+        # A plain GET lets you open the URL in a browser to confirm it's wired up.
+        return HttpResponse("WhatsApp webhook is live. Set this URL in Twilio.")
 
     def post(self, request, *args, **kwargs):
-        if getattr(settings, "TWILIO_VALIDATE_REQUESTS", False):
-            if not self._is_valid_twilio_request(request):
-                return HttpResponseForbidden("Invalid Twilio signature.")
-
-        body = request.POST.get("Body", "")
+        # 1. Read what the user sent, and which number it came from.
+        message_text = request.POST.get("Body", "")
         from_number = request.POST.get("From", "")
 
-        parsed = WhatsAppService.parse(body)
+        # 2. Understand the message.
+        parsed = WhatsAppService.parse(message_text)
 
-        # Slow path: run in the background *only* if we can send the reply later.
-        if (
-            WhatsAppService.is_slow(parsed)
-            and WhatsAppService.can_send()
-            and from_number
-        ):
+        # 3. SLOW command ("run"): only go async if Twilio creds are configured
+        #    (so we can actually send the reply later) and we know who to reply to.
+        can_reply_later = WhatsAppService.can_send() and from_number
+        if WhatsAppService.is_slow(parsed) and can_reply_later:
+            # Start the heavy work in the background...
             threading.Thread(
-                target=_run_in_background,
+                target=run_pipeline_in_background,
                 args=(from_number, parsed),
                 daemon=True,
             ).start()
-            return _twiml(
+            # ...and reply immediately so Twilio doesn't time out.
+            return build_twiml_reply(
                 "⏳ Screening started. I'll send the report and interview "
                 "questions here in a moment."
             )
 
-        # Fast path (or no REST creds configured): reply inline via TwiML.
-        # Note: running the pipeline inline can exceed Twilio's timeout — see
-        # the setup notes. Configure TWILIO_* creds to enable the async path.
-        messages = WhatsAppService.handle(parsed)
-        return _twiml(*messages)
-
-    def get(self, request, *args, **kwargs):
-        # Handy for a quick browser check that the endpoint is wired up.
-        return HttpResponse("WhatsApp webhook is live. Configure this URL in Twilio.")
-
-    @staticmethod
-    def _is_valid_twilio_request(request) -> bool:
-        from twilio.request_validator import RequestValidator
-
-        validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
-        signature = request.headers.get("X-Twilio-Signature", "")
-        url = request.build_absolute_uri()
-        return validator.validate(url, request.POST.dict(), signature)
+        # 4. FAST command (or no Twilio creds set): just answer right away.
+        reply_text = WhatsAppService.handle(parsed)
+        return build_twiml_reply(reply_text)

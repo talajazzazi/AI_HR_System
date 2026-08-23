@@ -160,3 +160,8 @@ OPENAI_DEFAULT_ERROR_MESSAGE = config(
     "OPENAI_DEFAULT_ERROR_MESSAGE",
     default="I'm sorry, I'm having trouble connecting right now. Please try again in a moment.",
 )
+
+TWILIO_ACCOUNT_SID=config("TWILIO_ACCOUNT_SID", )
+TWILIO_AUTH_TOKEN=config("TWILIO_AUTH_TOKEN", )
+TWILIO_WHATSAPP_FROM=config("TWILIO_WHATSAPP_FROM", )
+TWILIO_VALIDATE_REQUESTS=config("TWILIO_VALIDATE_REQUESTS", )

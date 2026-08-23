@@ -16,7 +16,7 @@ from core.views import (
     ResumeUploadAPIView,
     RunResumeScreeningView,
     ScreeningResultDetailAPIView,
-    # TwilioWhatsAppWebhookView,
+    TwilioWhatsAppWebhookView,
 )
 
 urlpatterns = [
@@ -45,9 +45,9 @@ urlpatterns = [
     ),
 
     # --- WhatsApp (Twilio) webhook ---
-    # path(
-    #     "whatsapp/webhook/",
-    #     TwilioWhatsAppWebhookView.as_view(),
-    #     name="whatsapp-webhook",
-    # ),
+    path(
+        "whatsapp/webhook/",
+        TwilioWhatsAppWebhookView.as_view(),
+        name="whatsapp-webhook",
+    ),
 ]
